@@ -1326,15 +1326,18 @@ async function completeLesson(event) {
 async function loadHome() {
   const dashboardMonth = currentMonth();
   els.homeMonthLabel.textContent = formatMonthLabel(dashboardMonth);
-  const data = await api(`/api/bookings?month=${encodeURIComponent(dashboardMonth)}`);
+  const [data, overdueData, lessonData, financeData] = await Promise.all([
+    api(`/api/bookings?month=${encodeURIComponent(dashboardMonth)}`),
+    api("/api/bookings?overdue=1"),
+    api(`/api/reports/lessons?month=${encodeURIComponent(dashboardMonth)}`),
+    currentUser.role === "Master"
+      ? api(`/api/finance/summary?period=month&anchor=${encodeURIComponent(`${dashboardMonth}-01`)}`)
+      : Promise.resolve(null),
+  ]);
   const monthBookings = data.bookings;
-  const lessonData = await api(`/api/reports/lessons?month=${encodeURIComponent(dashboardMonth)}`);
   const done = lessonData.lessons;
-  const financeData = currentUser.role === "Master"
-    ? await api(`/api/finance/summary?period=month&anchor=${encodeURIComponent(`${dashboardMonth}-01`)}`)
-    : null;
   const now = new Date();
-  const incomplete = monthBookings.filter((booking) => booking.status !== "Completed" && new Date(booking.start_at) < now);
+  const incomplete = overdueData.bookings;
   const upcoming = monthBookings.filter((booking) => new Date(booking.start_at) >= now).slice(0, 8);
   const scheduleStats = `
     <section class="stat-section">
@@ -1342,7 +1345,7 @@ async function loadHome() {
       <div class="stat-grid">
         <article class="stat"><span class="eyebrow">Booked</span><strong>${monthBookings.length}</strong><small>All lessons on the calendar</small></article>
         <article class="stat"><span class="eyebrow">Completed</span><strong>${done.length}</strong><small>Lessons recorded as complete</small></article>
-        <article class="stat"><span class="eyebrow">Need Notes</span><strong>${incomplete.length}</strong><small>Past lessons still incomplete</small></article>
+        <article class="stat"><span class="eyebrow">Need Notes</span><strong>${incomplete.length}</strong><small>Past lessons still incomplete across all months</small></article>
       </div>
     </section>
   `;
@@ -1373,7 +1376,7 @@ async function loadHome() {
   $$("[data-open-calendar]").forEach((button) => button.addEventListener("click", () => switchTab("calendar")));
   $$("[data-quick-complete]").forEach((button) => {
     button.addEventListener("click", () => {
-      const booking = monthBookings.find((item) => Number(item.booking_id) === Number(button.dataset.quickComplete));
+      const booking = incomplete.find((item) => Number(item.booking_id) === Number(button.dataset.quickComplete));
       openCompleteDialog(Number(button.dataset.quickComplete), booking);
     });
   });

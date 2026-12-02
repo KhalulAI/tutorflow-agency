@@ -6,7 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO, StringIO
 from pathlib import Path
 from urllib.error import HTTPError
@@ -82,6 +82,57 @@ class AgencyApiTests(unittest.TestCase):
         self.assertEqual(user["role"], "Master")
         _, session = self.api("/api/session")
         self.assertEqual(session["user"]["email"], "owner@example.com")
+
+    def test_overdue_bookings_include_previous_month_and_respect_tutor_visibility(self):
+        self.login_as_master()
+        server.send_tutor_credentials_email = lambda *_args, **_kwargs: "message-id"
+        _, credentials = self.api(
+            "/api/users", "POST",
+            {"name": "Overdue Tutor", "email": "overdue@example.com", "hourly_rate": 40},
+        )
+        _, users = self.api("/api/users")
+        tutor = next(item for item in users["users"] if item["email"] == "overdue@example.com")
+        _, student = self.api(
+            "/api/students", "POST",
+            {
+                "student_name": "Previous Month Student",
+                "hourly_rate": 75,
+                "tutor_assignments": [{"tutor_id": tutor["user_id"], "tutor_hourly_rate": 40}],
+            },
+        )
+        overdue_at = (datetime.now() - timedelta(days=35)).replace(
+            hour=16, minute=0, second=0, microsecond=0
+        ).isoformat()
+        self.api(
+            "/api/bookings", "POST",
+            {
+                "student_id": student["student_id"], "tutor_id": tutor["user_id"],
+                "start_at": overdue_at, "duration_minutes": 60,
+            },
+        )
+
+        _, master_overdue = self.api("/api/bookings?overdue=1")
+        self.assertEqual(len(master_overdue["bookings"]), 1)
+        self.assertEqual(master_overdue["bookings"][0]["student_name"], "Previous Month Student")
+
+        tutor_opener = build_opener(HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.api(
+            "/api/login", "POST",
+            {"email": "overdue@example.com", "password": credentials["temporary_password"]},
+            opener=tutor_opener,
+        )
+        _, tutor_overdue = self.api("/api/bookings?overdue=1", opener=tutor_opener)
+        self.assertEqual(len(tutor_overdue["bookings"]), 1)
+        self.assertNotIn("client_hourly_rate", tutor_overdue["bookings"][0])
+
+        booking_id = master_overdue["bookings"][0]["booking_id"]
+        self.api(
+            f"/api/bookings/{booking_id}/complete", "POST",
+            {"parent_summary": "Previous month notes", "emailed_to_parent": False},
+            opener=tutor_opener,
+        )
+        _, after_completion = self.api("/api/bookings?overdue=1")
+        self.assertEqual(after_completion["bookings"], [])
 
     def test_tutor_documents_are_master_only_and_support_record_only_dbs(self):
         self.login_as_master()

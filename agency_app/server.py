@@ -1909,8 +1909,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"students": students})
 
         if path == "/api/bookings":
+            overdue_only = query.get("overdue", ["0"])[0] == "1"
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
-            start, end = query_period({"month": [month]})
+            if overdue_only:
+                date_filter = "b.start_at < ? AND b.status NOT IN ('Completed', 'Cancelled')"
+                date_params = [now_iso()]
+            else:
+                start, end = query_period({"month": [month]})
+                date_filter = "b.start_at >= ? AND b.start_at < ?"
+                date_params = [start, end]
             where, params = self.visible_booking_filter(user, "AND")
             booking_columns = (
                 "b.*" if user["role"] == "Master"
@@ -1919,7 +1926,7 @@ class Handler(SimpleHTTPRequestHandler):
                      "b.assignment_subject, b.created_by, b.created_at"
             )
             with db() as conn:
-                month_lock = conn.execute(
+                month_lock = None if overdue_only else conn.execute(
                     """
                     SELECT ml.month, ml.locked_at, u.name AS locked_by_name
                     FROM month_locks ml
@@ -1939,10 +1946,10 @@ class Handler(SimpleHTTPRequestHandler):
                     JOIN students s ON s.student_id = b.student_id
                     JOIN users u ON u.user_id = b.tutor_id
                     LEFT JOIN lesson_records lr ON lr.booking_id = b.booking_id
-                    WHERE b.start_at >= ? AND b.start_at < ? {where}
+                    WHERE {date_filter} {where}
                     ORDER BY b.start_at
                     """,
-                    [start, end, *params],
+                    [*date_params, *params],
                 ))
             return self.send_json({
                 "bookings": bookings,
